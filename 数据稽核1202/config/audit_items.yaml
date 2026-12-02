@@ -1,0 +1,906 @@
+# ============================================================================
+# 稽核项配置清单
+# ----------------------------------------------------------------------------
+# 这是整个工具"可扩展性"的核心：每一个稽核项（比如"资本子项目"）都是下面的一段
+# 配置，新增一个稽核项，原则上只需要照着抄一段、改掉里面的名字和字段，
+# 不需要碰 core/ 下面的任何代码。
+#
+# 字段说明（新手向，逐项解释清楚，避免看不懂）：
+#   id            : 稽核项的唯一英文代号，程序内部用来索引，不会显示给用户，
+#                   建议用英文小写+下划线，不要和其他项重复。
+#   name          : 稽核项的中文/英文名称，必须和汇总表（PS 表 / SAP Summary
+#                   表）"稽核项"/"Audit Items" 那一列的文字完全一致，程序要
+#                   靠这个名字去汇总表里定位行，如果打错字或者和模板里的文字
+#                   对不上，程序会找不到对应的行。
+#   description   : 给人看的说明文字，会显示在网页左侧栏，方便你自己或同事
+#                   知道这个稽核项是干什么的。
+#   detail_sheet  : 明细对照表所在的 sheet 名称（比如"资本子项目"），SAP原始数据
+#                   和辅助系统匹配后的数据都会落在这张表里。
+#   mode          : "split"（默认，可以不写）或 "combined"：
+#                     split    —— 现状："资本子项目"这种：SAP 数据已经预先
+#                                 填在 detail_sheet 里了，辅助系统数据是另外
+#                                 上传的 CSV/Excel 文件，需要配 aux_source。
+#                     combined —— 新增："EO Data / Asset Transfer"这种：SAP
+#                                 数据和辅助系统（MSS）数据**已经同时**填在
+#                                 同一张 detail_sheet 里了（左边几列是 SAP，
+#                                 右边几列是 MSS），不需要用户上传任何文件，
+#                                 程序直接从 detail_sheet 里把两边都读出来。
+#                                 这种模式下不能配置 aux_source。
+#   key_field     : 匹配两边数据用的主键字段名，必须是下面 fields 里某一项
+#                   （或几项）的 name。大多数情况写一个字符串就够（比如子
+#                   项目编码）；如果单个字段不足以唯一定位一条记录，可以写
+#                   成一个列表，比如：
+#                     key_field: ["Asset Transfer ID", "Transaction Type",
+#                                 "EO", "Document Number"]
+#                   程序会把这几个字段的值拼起来当成联合主键去匹配两边数据。
+#   fields        : 明细表里要处理的字段列表，每个字段包括：
+#       name          : 字段的名字（自己起的，内部统一用这个名字）
+#       sap_col       : 这个字段在 detail_sheet 里，SAP数据对应的列字母
+#                       （比如 "A"）
+#       aux_col       : 这个字段在 detail_sheet 里，辅助系统数据所在/应写入
+#                       的列字母（比如 "E"）。combined 模式下这一列本来就
+#                       有数据（直接读）；split 模式下这一列是程序要把辅助
+#                       数据写进去的目标列。
+#                       【2026-11 新增】这里填的只是"通常情况"的默认列，
+#                       程序实际读/写之前，会先去 sap_col/aux_col 这两列
+#                       的表头文字确认一次方向（core/loaders.py 的
+#                       resolve_sap_aux_columns，README 第四节第12点）：
+#                       如果表头明确写着"SAP"/"辅助"字样、而且方向跟这里
+#                       配置的刚好相反，会按表头纠正过来，不会读错/写错边。
+#                       这是所有稽核项自动生效的通用机制，这里不需要为此
+#                       加任何额外配置，照常按"通常情况"（SAP 在左、辅助
+#                       在右）填 sap_col/aux_col 就行。
+#       summary_label : 这个字段在汇总表"稽核内容"/"Audit Fields"列对应的
+#                       文字，必须和模板里的文字完全一致，程序靠它定位汇总
+#                       表里具体是哪一行。（旧版本这个字段叫 ps_label，现在
+#                       两个名字都认，但新增配置建议统一用 summary_label。）
+#       agg           : 汇总方式，目前支持两种：
+#                         count —— 统计非空记录条数（用于"条数对不对得上"这类
+#                                  检查，比如 WBS 元素个数、描述个数；SAP
+#                                  Summary 表里的"Quantity in MSS/SAP"这两列
+#                                  用的也是这种方式——不管字段本身是文字还是
+#                                  金额，统计的都是"两边各有多少条非空记录"）
+#                         sum   —— 把这一列的数值加总（用于"金额总数对不对
+#                                  得上"，比如预算总金额）
+#       tolerance     : 允许的误差范围，数字类型用来处理小数点精度问题（比如
+#                       0.01 表示相差在 1 分钱以内都算一致），count 类型一般
+#                       填 0（必须完全相等）。
+#   highlight_field : 当这个/这些字段在"明细表"逐行比对时出现差异，就把这
+#                   一整行高亮标红（只在 mode=split 时才会实际生效，见
+#                   report_writer.write_detail_sheet 的说明）。可以写一个
+#                   字段名字符串（只盯这一个字段），也可以写一个字段名
+#                   列表（这几个字段里任意一个不一致就标红，比如 EO Data
+#                   8个字段全部要盯）。不配置就是完全不做逐行高亮。字段
+#                   列表里如果有哪个字段两边取数格式本身就不统一（比如
+#                   日期的日/月顺序），不要把它列进来——会把大量实际一致
+#                   的记录误判成不一致（具体例子和原因见 asset_transfer
+#                   那段为什么排除了 Date of Acceptance 的说明）。
+#   diff_flag_col : 【可选，2026-10 新增】明细表里逐行"是否有差异"标记列
+#                   写在哪个列字母（比如"H"）。条目一多（几万条）光靠标红
+#                   不好筛选，配了这个之后，程序会额外在这一列写文字标记
+#                   （有差异写 diff_flag_text，默认"有差异"；没差异留空），
+#                   这样用 Excel 自动筛选（筛"不为空"）就能直接定位所有
+#                   问题行。"有没有差异"的判断口径跟 highlight_field 完全
+#                   一样（含两边压根没对上号的行）。挑一个明细表里本来就
+#                   空着、不会跟 fields 里任何字段的 sap_col/aux_col 冲突
+#                   的列字母（冲突了程序会直接报错，不会让你意外覆盖数据）。
+#                   不配置就是不启用这个功能。
+#   row_consistency_required : 【可选，默认 false】是否要求每个字段的逐行
+#                   内容也必须一致，才把该字段汇总结果判为一致。默认沿用
+#                   count/sum 汇总口径；POC 开启后，报账状态等字段即使非空
+#                   条数相同，只要值有变化，Summary 对应字段也会判为不一致。
+#   diff_flag_header / diff_flag_text : 【可选】配了 diff_flag_col 才有意义。
+#                   分别是这一列的表头文字（默认"是否有差异"，只在模板里
+#                   这一格本来是空的时候才会写，不覆盖你自己填的表头）和
+#                   有差异时写的文字（默认"有差异"）。不配置就用默认值。
+#   sap_source    : 【面向未来】如果以后 SAP 系统不再提供预先填好 A/B/C 列的
+#                   模板，而是单独提供一份"打包"的多 sheet Excel 文件，程序要
+#                   去这份文件的哪个 sheet、取哪几列，才能重建 detail_sheet 的
+#                   SAP 数据列。如果 SAP 数据已经在模板里填好了（目前的情况），
+#                   这部分配置不会被用到，可以先按现在的样子留着当模板用。
+#       sheet     : SAP数据包里对应的 sheet 名称
+#       columns   : 按顺序对应 fields 里各字段的列名（SAP数据包里的表头文字）
+#   aux_source    : 辅助系统 CSV 文件相关配置，只有 mode=split 的稽核项需要。
+#       match_columns : 辅助系统 CSV 文件的表头列名列表，程序会拿上传的 CSV
+#                   表头跟这个列表比对，自动判断这份 CSV 属于哪个稽核项
+#                   （如果匹配不上，网页上会让你手动选择，不会出错）。
+#       column_map : 辅助系统 CSV 里的列名 -> 上面 fields 里字段 name 的映射，
+#                   告诉程序"CSV里叫 projcode 的这一列，对应的是我们的‘子项目’
+#                   字段"。【2026-11 新增：支持别名】如果同一个字段在不同批次
+#                   的导出里可能叫不同的名字（比如"主项目"这个字段，导出习惯
+#                   有时候叫 itemcode，有时候叫 projcode），直接在 column_map
+#                   里给这个字段配好几行、key 不同、value（字段名）相同就行，
+#                   不需要额外的语法（见"资本主项目"/"成本主项目"两段真实
+#                   例子）。程序会在实际 CSV 表头里查这几个候选列名到底出现
+#                   了哪一个；一个都没出现算缺失，同时出现好几个算有歧义，
+#                   两种情况都会直接报错，不会悄悄选错（见
+#                   core/loaders.standardize_aux_columns 的说明）。配了别名
+#                   的字段，记得同时把所有候选列名也加进下面的
+#                   match_columns，不然自动识别打分会漏算。
+#       filename_hints : 【可选】文件名提示词列表。只有当这个稽核项的
+#                   match_columns 跟别的稽核项完全一样（比如"资本主项目"
+#                   和"资本子项目"的 MSS 导出都是 projcode/projname/
+#                   investsum，列名重合度算出来会打平手）才需要配，用来
+#                   在打平手时，靠上传文件的文件名里有没有出现这些字样之一
+#                   打破平手（比如"资本主项目"配 ["资本主项目","资本主项"]，
+#                   文件名"资本主项稽核1019.csv" 命中"资本主项"几个字就能
+#                   确认选中它）。大多数稽核项的 match_columns 本来就不会
+#                   跟别人重合，不需要配这个字段。
+#                   【2026-10 踩过的坑】提示词要挑"跟其它稽核项的提示词互相
+#                   不是对方的子串"的字样，不能图省事只写"主项"/"子项"这种
+#                   短词——新增"成本主项目"/"成本子项目"之后，如果"资本主
+#                   项目"的提示词还是短短的"主项"，那"成本主项稽核.csv"这个
+#                   文件名因为也包含"主项"两个字，会同时命中"资本主项目"和
+#                   "成本主项目"两个稽核项，又变成分不清了。所以实际用的是
+#                   带上完整前缀的"资本主项"/"成本主项"/"资本子项"/"成本子
+#                   项"，这四个两两之间都不是对方的子串，才是真正安全的。
+#   summary       : 这个稽核项的结论要写到哪张汇总表、哪几列、"一致"用什么
+#                   文字表示。不配置这个字段，程序只算结果、不写任何汇总表
+#                   （明细表该写的还是会写）。
+#       sheet                   : 汇总表 sheet 名称，如 "PS" 或 "SAP Summary"
+#       scope_col               : "稽核项"/"Audit Items" 列的列字母（通常是
+#                                 合并单元格，跨好几行，代表同一个稽核项）
+#       label_col                : "稽核内容"/"Audit Fields" 列的列字母
+#       aux_col                   : 辅助系统汇总值要写入的列字母
+#       sap_col                    : SAP汇总值要写入的列字母（模板里原本有
+#                                   数据的话不覆盖）
+#       result_col                 : "一致/不一致"或"Is it Same"结论列的列字母
+#       consistent_text            : 一致时，result_col 填什么文字（默认"一致"）
+#       inconsistent_text          : 不一致时，result_col 填什么文字（默认"不一致"）
+#       autofill_on_consistent     : 一致时顺便自动填的其它列，格式是
+#                                   {列字母: 文字}。比如 PS 表一致时 H/I/J
+#                                   三列会自动填"不涉及"；新的 SAP Summary 表
+#                                   不需要这个行为，留空字典 {} 即可（不一致
+#                                   或没配置的列，始终留给人工填写）。
+# ============================================================================
+
+audit_items:
+
+  # ==========================================================================
+  # 资本子项目（mode=split：SAP 数据在模板里，辅助数据是另外上传的 CSV）
+  # --------------------------------------------------------------------------
+  # 【2026-10 更新】以前 SAP 系统把"资本子项目"和"资本主项目"两类数据混在
+  # 同一张"资本项目" sheet 里（子项目数据在 A/B/C 列，E/F/G 列原本的表头
+  # 文字却是"主项目"，一张表里混了两种概念，容易看混、也容易在扩展"资本
+  # 主项目"稽核的时候搞错是哪张表），现在 SAP 改成针对主项目、子项目
+  # 分别提供一份干净的 sheet，所以这里把 detail_sheet 从"资本项目"改成了
+  # 专门的"资本子项目"，结构（A/B/C=SAP、E/F/G=辅助系统）不变。
+  # ==========================================================================
+  - id: capital_sub_project
+    name: "资本子项目"
+    description: "资本性支出子项目：按子项目编码匹配，核对 WBS元素/描述 条数与预算总金额"
+    detail_sheet: "资本子项目"
+    key_field: "子项目"
+    fields:
+      - name: "子项目"
+        sap_col: "A"
+        aux_col: "E"
+        summary_label: "WBS 元素"
+        agg: count
+        tolerance: 0
+      - name: "描述"
+        sap_col: "B"
+        aux_col: "F"
+        summary_label: "描述"
+        agg: count
+        tolerance: 0
+      - name: "总预算"
+        sap_col: "C"
+        aux_col: "G"
+        summary_label: "预算总金额"
+        agg: sum
+        tolerance: 0.01
+    highlight_field: "总预算"
+    # 明细表数据只用到 A-C、E-G（D 是空的分隔列），H 还空着，拿来放"是否
+    # 有差异"标记列（见上面 diff_flag_col 的说明）
+    diff_flag_col: "H"
+    sap_source:
+      sheet: "资本子项目"
+      columns: ["资本子项目", "描述", "总预算"]
+    aux_source:
+      match_columns: ["projcode", "projname", "investsum"]
+      column_map:
+        projcode: "子项目"
+        projname: "描述"
+        investsum: "总预算"
+      # 跟"资本主项目"/"成本主项目"/"成本子项目"的 MSS 导出表头完全一样
+      # （都是 projcode/projname/investsum），光看列名分不出是哪个。
+      # 【2026-10 再更新】新增"成本主项目"/"成本子项目"之后，光用"子项"/
+      # "主项"这种短提示词已经不够用了——"成本子项稽核.csv"这种文件名也
+      # 会包含"子项"两个字，会同时命中"资本子项目"和"成本子项目"两个
+      # 稽核项，又分不清了。所以改成了更具体的"资本子项"（带上"资本"这个
+      # 前缀），确保跟"成本子项"互不包含（见上面 aux_source.filename_hints
+      # 的说明，以及 README 第四节第 9 点）
+      filename_hints: ["资本子项目", "资本子项"]
+    summary:
+      sheet: "PS"
+      scope_col: "C"
+      label_col: "D"
+      aux_col: "E"
+      sap_col: "F"
+      result_col: "G"
+      consistent_text: "一致"
+      inconsistent_text: "不一致"
+      autofill_on_consistent:
+        H: "不涉及"
+        I: "不涉及"
+        J: "不涉及"
+
+  # ==========================================================================
+  # 资本主项目（mode=split，跟资本子项目结构完全一样，只是编码层级不同）
+  # --------------------------------------------------------------------------
+  # 【2026-10 新增】对应新拆分出来的"资本主项目" sheet：A/B/C 列是 SAP
+  # 主项目数据（主项目编码/描述/总预算），E/F/G 列是辅助系统（MSS）数据，
+  # MSS 数据从数据库提取后以 CSV 形式单独上传，工具自动匹配、写回 E/F/G
+  # 列——跟"资本子项目"是一模一样的工作方式，只是明细表、主键字段换成了
+  # 主项目这个层级。结果写入 PS 表"资本主项目"那三行（主项目编码/描述/
+  # 预算总金额），字段文字跟模板 PS 表 D2/D3/D4 的文字完全一致。
+  #
+  # 注意：这个稽核项的 aux_source.match_columns 跟"资本子项目"/"成本主
+  # 项目"/"成本子项目"完全一样（都是 projcode/projname/investsum，MSS
+  # 导出用的是同一套字段名），所以必须配 filename_hints 才能让自动识别
+  # 分清上传的 CSV 到底是哪一个（见上面 aux_source.filename_hints 的
+  # 说明，以及 README 第四节第 9 点）。
+  # ==========================================================================
+  - id: capital_main_project
+    name: "资本主项目"
+    description: "资本性支出主项目：按主项目编码匹配，核对 主项目编码/描述 条数与预算总金额"
+    detail_sheet: "资本主项目"
+    key_field: "主项目"
+    fields:
+      - name: "主项目"
+        sap_col: "A"
+        aux_col: "E"
+        summary_label: "主项目编码"
+        agg: count
+        tolerance: 0
+      - name: "描述"
+        sap_col: "B"
+        aux_col: "F"
+        summary_label: "描述"
+        agg: count
+        tolerance: 0
+      - name: "总预算"
+        sap_col: "C"
+        aux_col: "G"
+        summary_label: "预算总金额"
+        agg: sum
+        tolerance: 0.01
+    highlight_field: "总预算"
+    diff_flag_col: "H"   # 跟资本子项目一样，H 列还空着
+    sap_source:
+      sheet: "资本主项目"
+      columns: ["资本主项目", "描述", "总预算"]
+    aux_source:
+      # 【2026-11 更新】确认了用户实际导出的"资本主项目"辅助数据表头是
+      # itemcode/itemname/investsum（跟子项目那边的 projcode/projname
+      # 不一样——主项目层级用 item 前缀，子项目层级用 proj 前缀，是两套
+      # 不同的命名习惯）。column_map 里给"主项目"/"描述"各配了两个候选
+      # 列名（itemcode 和 projcode 都认、itemname 和 projname 都认），
+      # 这样哪怕以后导出习惯变了，也不需要改代码——见
+      # core/loaders.standardize_aux_columns 的"别名"说明。match_columns
+      # 也要把两套候选列名都列全，不然自动识别打分会漏算实际出现的那一个。
+      match_columns: ["itemcode", "projcode", "itemname", "projname", "investsum"]
+      column_map:
+        itemcode: "主项目"
+        projcode: "主项目"
+        itemname: "描述"
+        projname: "描述"
+        investsum: "总预算"
+      # 跟"资本子项目"同理，"主项"这种短提示词会被"成本主项"的文件名
+      # 也命中，改成带"资本"前缀的"资本主项"（见 README 第四节第 9 点）
+      filename_hints: ["资本主项目", "资本主项"]
+    summary:
+      sheet: "PS"
+      scope_col: "C"
+      label_col: "D"
+      aux_col: "E"
+      sap_col: "F"
+      result_col: "G"
+      consistent_text: "一致"
+      inconsistent_text: "不一致"
+      autofill_on_consistent:
+        H: "不涉及"
+        I: "不涉及"
+        J: "不涉及"
+
+  # ==========================================================================
+  # 成本主项目（mode=split，2026-10 新增；取数口径跟资本主项目一模一样，
+  # 只是"资本性支出"换成了"成本性支出"）
+  # --------------------------------------------------------------------------
+  # 结构、匹配规则、PS 表写入位置都完全照搬"资本主项目"——对应"成本主项目"
+  # sheet，A/B/C 是 SAP 主项目数据，E/F/G 是辅助系统（MSS）数据，结果写入
+  # PS 表"成本主项目"那三行（D8/D9/D10："主项目编码"/"描述"/"预算总金额"，
+  # 跟模板 PS 表文字完全一致）。
+  # ==========================================================================
+  - id: cost_main_project
+    name: "成本主项目"
+    description: "成本性支出主项目：按主项目编码匹配，核对 主项目编码/描述 条数与预算总金额"
+    detail_sheet: "成本主项目"
+    key_field: "主项目"
+    fields:
+      - name: "主项目"
+        sap_col: "A"
+        aux_col: "E"
+        summary_label: "主项目编码"
+        agg: count
+        tolerance: 0
+      - name: "描述"
+        sap_col: "B"
+        aux_col: "F"
+        summary_label: "描述"
+        agg: count
+        tolerance: 0
+      - name: "总预算"
+        sap_col: "C"
+        aux_col: "G"
+        summary_label: "预算总金额"
+        agg: sum
+        tolerance: 0.01
+    highlight_field: "总预算"
+    diff_flag_col: "H"
+    sap_source:
+      sheet: "成本主项目"
+      columns: ["成本主项目", "描述", "总预算"]
+    aux_source:
+      # 【2026-11 更新】跟"资本主项目"同理（用户确认了真实导出表头也是
+      # itemcode/itemname/investsum），同样配了别名，见上面"资本主项目"
+      # 那段的说明。
+      match_columns: ["itemcode", "projcode", "itemname", "projname", "investsum"]
+      column_map:
+        itemcode: "主项目"
+        projcode: "主项目"
+        itemname: "描述"
+        projname: "描述"
+        investsum: "总预算"
+      # 跟资本主/子项目同理，"成本主项目"/"成本子项目"MSS导出表头也完全
+      # 一样，得用带"成本"前缀的提示词才不会跟"资本XX项目"互相误判
+      filename_hints: ["成本主项目", "成本主项"]
+    summary:
+      sheet: "PS"
+      scope_col: "C"
+      label_col: "D"
+      aux_col: "E"
+      sap_col: "F"
+      result_col: "G"
+      consistent_text: "一致"
+      inconsistent_text: "不一致"
+      autofill_on_consistent:
+        H: "不涉及"
+        I: "不涉及"
+        J: "不涉及"
+
+  # ==========================================================================
+  # 成本子项目（mode=split，2026-10 新增；跟上面"成本主项目"结构完全一样，
+  # 只是编码层级换成子项目）
+  # --------------------------------------------------------------------------
+  # 对应"成本子项目" sheet，结果写入 PS 表"成本子项目"那三行（D11/D12/D13：
+  # "WBS 元素"/"描述"/"预算总金额"）。
+  # ==========================================================================
+  - id: cost_sub_project
+    name: "成本子项目"
+    description: "成本性支出子项目：按子项目编码匹配，核对 WBS元素/描述 条数与预算总金额"
+    detail_sheet: "成本子项目"
+    key_field: "子项目"
+    fields:
+      - name: "子项目"
+        sap_col: "A"
+        aux_col: "E"
+        summary_label: "WBS 元素"
+        agg: count
+        tolerance: 0
+      - name: "描述"
+        sap_col: "B"
+        aux_col: "F"
+        summary_label: "描述"
+        agg: count
+        tolerance: 0
+      - name: "总预算"
+        sap_col: "C"
+        aux_col: "G"
+        summary_label: "预算总金额"
+        agg: sum
+        tolerance: 0.01
+    highlight_field: "总预算"
+    diff_flag_col: "H"
+    sap_source:
+      sheet: "成本子项目"
+      columns: ["成本子项目", "描述", "总预算"]
+    aux_source:
+      match_columns: ["projcode", "projname", "investsum"]
+      column_map:
+        projcode: "子项目"
+        projname: "描述"
+        investsum: "总预算"
+      filename_hints: ["成本子项目", "成本子项"]
+    summary:
+      sheet: "PS"
+      scope_col: "C"
+      label_col: "D"
+      aux_col: "E"
+      sap_col: "F"
+      result_col: "G"
+      consistent_text: "一致"
+      inconsistent_text: "不一致"
+      autofill_on_consistent:
+        H: "不涉及"
+        I: "不涉及"
+        J: "不涉及"
+
+  # ==========================================================================
+  # POC（月度财辅系统数据 vs 辅助系统数据）
+  # --------------------------------------------------------------------------
+  # 月度 POC 工作簿本身作为主模板上传：左侧 A:H 是财辅系统数据，右侧 J:Q
+  # 是辅助系统数据写入区；I 列是分隔列，R 列用于标记差异。辅助系统导出
+  # 文件通过「辅助系统数据文件」上传，字段名与本配置中的 match_columns 一致。
+  #
+  # 组合锚点为 WBS + PO NO. + completedtotal + 加成率，四个字段必须共同
+  # 参与匹配；金额按分标准化，加成率统一数字文本格式但不做单位换算。
+  # 上传任一边出现重复或缺失锚点时会在稽核前报错，避免 many-to-many 错配。
+  # completedtotal 按金额汇总，其余字段汇总非空条数；所有字段逐行比对，
+  # 差异行会标红并在 R 列写「有差异」。Summary 的 E 列是财辅数据，F 列是辅助系统数据。
+  # ==========================================================================
+  - id: poc
+    name: "POC"
+    description: "月度 POC 财辅系统数据与辅助系统数据核对：按 WBS + PO NO. + completedtotal + 加成率匹配明细，核对报账单号/状态及金额"
+    # 【2026-12 更新】这里的 detail_sheet 只是个"占位默认值"，真正用哪个
+    # sheet 是 app.py 在运行时用 core/poc.resolve_poc_detail_sheet() 动态
+    # 算出来、覆盖掉这里的配置的（因为 POC 明细 sheet 的名字可能是固定的
+    # "POC"，也可能是旧模板那种按月命名的"月度POC稽核-YYYY-MM"，没法写死
+    # 一个值）——所以改这里对 app.py 的实际运行没有影响，这里填"POC"只是
+    # 跟最新模板的命名对齐，方便看配置的人一眼知道现在的标准叫法。
+    detail_sheet: "POC"
+    key_field: ["WBS", "PO NO.", "completedtotal", "加成率"]
+    fields:
+      - name: "WBS"
+        sap_col: "A"
+        aux_col: "J"
+        summary_label: "WBS"
+        agg: count
+        tolerance: 0
+      - name: "加成率"
+        sap_col: "B"
+        aux_col: "K"
+        summary_label: "加成率"
+        agg: count
+        tolerance: 0
+        # 组合主键里的数值字段，见 core/config.FieldConfig.numeric_key 的说明：
+        # matcher.py 为了稳定匹配会把它清洗成字符串，这里要求写回时转回数值。
+        numeric_key: true
+      - name: "PO NO."
+        sap_col: "C"
+        aux_col: "L"
+        summary_label: "PO NO."
+        agg: count
+        tolerance: 0
+      - name: "completedtotal"
+        sap_col: "D"
+        aux_col: "M"
+        summary_label: "completedtotal"
+        agg: sum
+        tolerance: 0.01
+        numeric_key: true
+      - name: "收入报账单号"
+        sap_col: "E"
+        aux_col: "N"
+        summary_label: "收入报账单号"
+        agg: count
+        tolerance: 0
+      - name: "收入报账状态"
+        sap_col: "F"
+        aux_col: "O"
+        summary_label: "收入报账状态"
+        agg: count
+        tolerance: 0
+      - name: "成本报账单号"
+        sap_col: "G"
+        aux_col: "P"
+        summary_label: "成本报账单号"
+        agg: count
+        tolerance: 0
+      - name: "成本报账状态"
+        sap_col: "H"
+        aux_col: "Q"
+        summary_label: "成本报账状态"
+        agg: count
+        tolerance: 0
+    highlight_field: ["WBS", "加成率", "PO NO.", "completedtotal", "收入报账单号", "收入报账状态", "成本报账单号", "成本报账状态"]
+    row_consistency_required: true
+    diff_flag_col: "R"
+    diff_flag_header: "是否有差异"
+    aux_source:
+      # 辅助系统真实导出表头与财辅模板字段名不同：先按业务含义映射为内部字段名，
+      # 后续匹配、差异比较和 J:Q 写回统一使用 fields 中定义的标准字段名。
+      # 组合锚点映射：projcode -> WBS，addrate -> 加成率，另加 PO NO. / completedtotal。
+      match_columns: ["projcode", "addrate", "PO NO.", "completedtotal",
+                      "rfpreferencenocost", "rfpbillstatuscost",
+                      "rfpreferencenorevenue", "rfpbillstatusrevenue"]
+      column_map:
+        projcode: "WBS"
+        addrate: "加成率"
+        PO NO.: "PO NO."
+        completedtotal: "completedtotal"
+        rfpreferencenocost: "成本报账单号"
+        rfpbillstatuscost: "成本报账状态"
+        rfpreferencenorevenue: "收入报账单号"
+        rfpbillstatusrevenue: "收入报账状态"
+      filename_hints: ["辅助系统POC", "辅助POC", "POC"]
+    summary:
+      sheet: "Summary"
+      scope_col: "C"
+      label_col: "D"
+      aux_col: "F"
+      sap_col: "E"
+      result_col: "G"
+      consistent_text: "一致"
+      inconsistent_text: "不一致"
+      autofill_on_consistent: {}
+
+  # ==========================================================================
+  # MLC（2026-12 新增，跟 POC 同一个《财辅数据稽核模版》里的另一个 sheet，
+  # 结构、业务逻辑都是照着 POC 抄的）
+  # --------------------------------------------------------------------------
+  # 模板里 "MLC" sheet：A-I 列是财辅数据（9个字段，比 POC 多一列——POC 的
+  # 单一金额字段 completedtotal，MLC 拆成了 Income Amount / Cost Amount
+  # 两个独立金额），J 列留白分隔，K-S 列是辅助系统数据写入区（工具匹配后
+  # 填进去）。
+  #
+  # 组合锚点用 WBS + 加成率 + Contract No. + Income Amount + Cost Amount
+  # 五个字段（而不是只用 Contract No.）——照抄 POC 的设计逻辑：财辅类数据
+  # 没有独立的行项目 ID，稳妥起见把所有"业务上能标识一条记录、但本身不是
+  # 待核对的报账单号/状态"的字段都纳入锚点，而不是赌 Contract No. 单独
+  # 就唯一（当前样例数据量太小，没法验证 Contract No. 单独是否在所有月份
+  # 都保证唯一，给自己留个安全边际）。跟 POC 一样，这几个字段里有数据
+  # 清洗的坑（加成率的数值表示不统一、金额要按货币精度取整），所以复用
+  # 了 core/poc.py 里跟 POC 共用的 _prepare_finance_anchor_frames() 逻辑
+  # （见 core/poc.prepare_mlc_frames()，app.py 对 item.id == "mlc" 的处理
+  # 跟 "poc" 完全对称）。
+  #
+  # 辅助系统导出字段名（见 MLC稽核1201.csv）：projcode/addrate/
+  # contractcode/contractcurrency/totalmaeaftermarkup/servicefee/
+  # rfpreferencenocost/rfpbillstatuscost/rfpreferencenorevenue/
+  # rfpbillstatusrevenue——比财辅侧的 9 个字段多了一个 contractcurrency
+  # （合同币种），财辅侧模板里没有对应的列，column_map 里就没映射这一列，
+  # 它会被自动忽略（不是所有辅助系统导出的列都必须用上）。
+  # ==========================================================================
+  - id: mlc
+    name: "MLC"
+    description: "月度 MLC 财辅系统数据与辅助系统数据核对：按 WBS + 加成率 + Contract No. + Income Amount + Cost Amount 匹配明细，核对报账单号/状态"
+    detail_sheet: "MLC"
+    key_field: ["WBS", "加成率", "Contract No.", "Income Amount", "Cost Amount"]
+    fields:
+      - name: "WBS"
+        sap_col: "A"
+        aux_col: "K"
+        summary_label: "WBS"
+        agg: count
+        tolerance: 0
+      - name: "加成率"
+        sap_col: "B"
+        aux_col: "L"
+        summary_label: "加成率"
+        agg: count
+        tolerance: 0
+        # 组合主键里的数值字段，见 core/config.FieldConfig.numeric_key 的说明：
+        # matcher.py 为了稳定匹配会把它清洗成字符串，这里要求写回时转回数值。
+        numeric_key: true
+      - name: "Contract No."
+        sap_col: "C"
+        aux_col: "M"
+        summary_label: "Contract No."
+        agg: count
+        tolerance: 0
+      - name: "Income Amount"
+        sap_col: "D"
+        aux_col: "N"
+        summary_label: "Income Amount"
+        agg: sum
+        tolerance: 0.01
+        numeric_key: true
+      - name: "Cost Amount"
+        sap_col: "E"
+        aux_col: "O"
+        summary_label: "Cost Amount"
+        agg: sum
+        tolerance: 0.01
+        numeric_key: true
+      - name: "收入报账单号"
+        sap_col: "F"
+        aux_col: "P"
+        summary_label: "收入报账单号"
+        agg: count
+        tolerance: 0
+      - name: "收入报账状态"
+        sap_col: "G"
+        aux_col: "Q"
+        summary_label: "收入报账状态"
+        agg: count
+        tolerance: 0
+      - name: "成本报账单号"
+        sap_col: "H"
+        aux_col: "R"
+        summary_label: "成本报账单号"
+        agg: count
+        tolerance: 0
+      - name: "成本报账状态"
+        sap_col: "I"
+        aux_col: "S"
+        summary_label: "成本报账状态"
+        agg: count
+        tolerance: 0
+    highlight_field: ["WBS", "加成率", "Contract No.", "Income Amount", "Cost Amount",
+                       "收入报账单号", "收入报账状态", "成本报账单号", "成本报账状态"]
+    row_consistency_required: true
+    diff_flag_col: "T"
+    diff_flag_header: "是否有差异"
+    aux_source:
+      # 辅助系统真实导出表头与财辅模板字段名不同：先按业务含义映射为内部
+      # 字段名，后续匹配、差异比较和 K:S 写回统一使用 fields 中定义的标准
+      # 字段名。contractcurrency 这一列财辅模板里没有对应字段，不在
+      # column_map 里映射，会被自动忽略。
+      match_columns: ["projcode", "addrate", "contractcode", "totalmaeaftermarkup",
+                      "servicefee", "rfpreferencenocost", "rfpbillstatuscost",
+                      "rfpreferencenorevenue", "rfpbillstatusrevenue"]
+      column_map:
+        projcode: "WBS"
+        addrate: "加成率"
+        contractcode: "Contract No."
+        totalmaeaftermarkup: "Income Amount"
+        servicefee: "Cost Amount"
+        rfpreferencenocost: "成本报账单号"
+        rfpbillstatuscost: "成本报账状态"
+        rfpreferencenorevenue: "收入报账单号"
+        rfpbillstatusrevenue: "收入报账状态"
+      filename_hints: ["辅助系统MLC", "辅助MLC", "MLC"]
+    summary:
+      sheet: "Summary"
+      scope_col: "C"
+      label_col: "D"
+      aux_col: "F"
+      sap_col: "E"
+      result_col: "G"
+      consistent_text: "一致"
+      inconsistent_text: "不一致"
+      autofill_on_consistent: {}
+
+  # ==========================================================================
+  # Asset Transfer - EO Data（mode=split：SAP 数据在模板左侧，MSS 数据另外
+  # 上传 CSV）
+  # --------------------------------------------------------------------------
+  # 【2026-10 更新】这个稽核项最早是按"SAP+MSS数据已经同时填在模板里"
+  # （mode=combined）配置的，因为当时模板右侧（J-Q列）的 MSS 数据是手工
+  # 录入进去的。后来确认了真实的日常流程：以后 SAP 只提供左侧 A-H 列数据，
+  # 右侧 MSS 数据不会再手工录入到模板里了，而是由辅助系统单独导出一份 CSV
+  # （列名就是下面 aux_source.column_map 左边那些：billid/type/eono/...），
+  # 上传后由工具自动匹配、再写回模板右侧 J-Q 列——这跟"资本子项目"的工作
+  # 方式是一样的，所以改成了 mode=split。
+  #
+  # 对应模板里的 "Asset Transfer - EO Data" sheet：A-H 列是 SAP 数据（人类
+  # 可读的字段名，如 Asset Transfer ID），J-Q 列是工具匹配后要写入的 MSS
+  # 数据列，I 列是留白的分隔列。
+  #
+  # 匹配主键用了 4 个字段的组合（Asset Transfer ID + Transaction Type + EO
+  # + Document Number）而不是单独一个字段——因为单独用这四个字段中的任何
+  # 一个，都会出现"一个值对应好几条记录"的情况（比如同一个 EO 编号底下可能
+  # 挂了好几笔不同的转账记录），只有四个字段一起拼起来才能保证两边记录能
+  # 唯一对应上，不会张冠李戴。这个结论是用真实数据实际验证过的：按这四个
+  # 字段拼起来的组合主键，SAP 侧 1463 条、MSS 侧 1463 条，能 100% 唯一互相
+  # 对应，没有重复也没有缺失。
+  #
+  # 这里每个字段的 agg 都是 count（而不是 sum），是因为 SAP Summary 表里
+  # "Quantity in MSS/SAP"这两列，核对的是"两边各有多少条非空记录"，不是
+  # 把金额加总对比——这跟"资本子项目"稽核预算总金额用 sum 是不同的稽核目的，
+  # 具体用哪种方式由业务方核对规则决定，这里是严格照 SAP Summary 参考样例
+  # （已经人工核对过、填好的那份模板）反推出来的配置。
+  # ==========================================================================
+  - id: eo_data
+    name: "Asset Transfer - EO Data"
+    description: "资产转移 EO 明细：SAP 与 MSS 核对 Asset Transfer ID/Transaction Type/EO/Document Number 等 8 个字段的条数"
+    detail_sheet: "Asset Transfer - EO Data"
+    mode: split
+    key_field: ["Asset Transfer ID", "Transaction Type", "EO", "Document Number"]
+    fields:
+      - name: "Asset Transfer ID"
+        sap_col: "A"
+        aux_col: "J"
+        summary_label: "Asset Transfer ID"
+        agg: count
+        tolerance: 0
+      - name: "Transaction Type"
+        sap_col: "B"
+        aux_col: "K"
+        summary_label: "Transaction Type"
+        agg: count
+        tolerance: 0
+      - name: "EO"
+        sap_col: "C"
+        aux_col: "L"
+        summary_label: "EO"
+        agg: count
+        tolerance: 0
+      - name: "Currency"
+        sap_col: "D"
+        aux_col: "M"
+        summary_label: "Currency"
+        agg: count
+        tolerance: 0
+      - name: "Amount"
+        sap_col: "E"
+        aux_col: "N"
+        summary_label: "Amount"
+        agg: count
+        tolerance: 0
+      - name: "Amount in LC"
+        sap_col: "F"
+        aux_col: "O"
+        summary_label: "Amount in LC"
+        agg: count
+        tolerance: 0
+      - name: "Document Number"
+        sap_col: "G"
+        aux_col: "P"
+        summary_label: "Document Number"
+        agg: count
+        tolerance: 0
+      - name: "Fiscal Year"
+        sap_col: "H"
+        aux_col: "Q"
+        summary_label: "Fiscal Year"
+        agg: count
+        tolerance: 0
+    # 8 个字段里任意一个不一致，这一整行就在明细表里标红——这些字段都是
+    # ID、类型、货币代码、金额、单据号这类"两边取数方式应该完全一样"的
+    # 字段，不像 Asset Transfer Data 里的 Date of Acceptance 那样存在已知
+    # 的日期格式差异问题，所以这里可以放心把全部字段都列进来做逐行高亮
+    # （对比 asset_transfer 那段的说明，那边就刻意排除了日期字段）。
+    highlight_field: ["Asset Transfer ID", "Transaction Type", "EO", "Currency",
+                      "Amount", "Amount in LC", "Document Number", "Fiscal Year"]
+    # SAP侧A-H、MSS侧J-Q，I是空的分隔列，R还空着，拿来放"是否有差异"标记列
+    diff_flag_col: "R"
+    aux_source:
+      # 辅助系统导出的 CSV 表头，跟上面 J-Q 列原本的字段名是一套——这不是
+      # 巧合，是故意保持一致的，这样 column_map 不用额外做名字翻译
+      match_columns: ["billid", "type", "eono", "currency", "settleamount",
+                      "settleamountphp", "voucherno", "fiscalyear"]
+      column_map:
+        billid: "Asset Transfer ID"
+        type: "Transaction Type"
+        eono: "EO"
+        currency: "Currency"
+        settleamount: "Amount"
+        settleamountphp: "Amount in LC"
+        voucherno: "Document Number"
+        fiscalyear: "Fiscal Year"
+    summary:
+      sheet: "SAP Summary"
+      scope_col: "C"
+      label_col: "E"
+      aux_col: "F"
+      sap_col: "G"
+      result_col: "H"
+      consistent_text: "YES"
+      inconsistent_text: "NO"
+      autofill_on_consistent: {}
+
+  # ==========================================================================
+  # Asset Transfer - Asset Transfer Data（mode=split，同 EO Data，原因见上面
+  # 2026-10 更新说明）
+  # --------------------------------------------------------------------------
+  # 对应模板里的 "Asset Transfer - Asset Transfer" sheet，结构跟 EO Data 一样
+  # （A-H 是 SAP，J-Q 是工具匹配后要写入的 MSS 数据列），但这张表的 Document
+  # Number 字段本身在两侧都是唯一的（SAP 侧 15884 条互不重复，MSS 侧 15884
+  # 条也互不重复，而且两边的值刚好是同一个集合），所以不需要拼复合主键，
+  # 单独用 Document Number 做主键就能 100% 唯一匹配。
+  #
+  # 特别提醒（给以后维护这段配置的人）：这张表里 "Date of Acceptance"（SAP）
+  # 和 "checkdate"（MSS）这两个日期字段，取数方式不一样——SAP 侧统一是
+  # 月/日/年，MSS 侧原本是日/月/年，但部分记录之前在 Excel 里会被自动识别成
+  # 日期类型后，日/月被颠倒误读成了月/日（文字型的记录因为"日"超过12不会被
+  # 误读，不受影响）。改成从 CSV 读取之后，这个问题的具体表现形式可能会变
+  # （CSV 里所有值都是纯文本，不会再被 Excel 自动误判成日期类型），但"日期
+  # 到底是哪种顺序写的"这个根本的业务含义问题还是没解决。这个工具目前的
+  # count 对账方式不会受这个问题影响（只看"两边是否都有值"，不看值对不对），
+  # 但如果以后要做"内容是否完全一致"这种更细的逐行比对，需要先把这个日期
+  # 还原问题处理掉，否则会把大量实际一致的记录误判成不一致——日期还原的
+  # 具体规则和验证过程见历史对话记录里的"交资稽核模板"那次人工稽核产出的
+  # 说明。
+  # ==========================================================================
+  - id: asset_transfer
+    name: "Asset Transfer - Asset Transfer Data"
+    description: "资产转移明细：SAP 与 MSS 按 Document Number 核对 Asset Transfer ID/Fixed serial NO./FT Project 等 8 个字段的条数"
+    detail_sheet: "Asset Transfer - Asset Transfer"
+    mode: split
+    key_field: "Document Number"
+    fields:
+      - name: "Asset Transfer ID"
+        sap_col: "A"
+        aux_col: "J"
+        summary_label: "Asset Transfer ID"
+        agg: count
+        tolerance: 0
+      - name: "Fixed serial NO."
+        sap_col: "B"
+        aux_col: "K"
+        summary_label: "Fixed serial NO."
+        agg: count
+        tolerance: 0
+      - name: "FT Project"
+        sap_col: "C"
+        aux_col: "L"
+        summary_label: "FT Project"
+        agg: count
+        tolerance: 0
+      - name: "Date of Acceptance"
+        sap_col: "D"
+        aux_col: "M"
+        summary_label: "Date of Acceptance"
+        agg: count
+        tolerance: 0
+      - name: "Total Value of Asset Card"
+        sap_col: "E"
+        aux_col: "N"
+        summary_label: "Total Value of Asset Card"
+        agg: count
+        tolerance: 0
+      - name: "Useful Life"
+        sap_col: "F"
+        aux_col: "O"
+        summary_label: "Useful Life"
+        agg: count
+        tolerance: 0
+      - name: "Document Number"
+        sap_col: "G"
+        aux_col: "P"
+        summary_label: "Document Number"
+        agg: count
+        tolerance: 0
+      - name: "Fiscal Year"
+        sap_col: "H"
+        aux_col: "Q"
+        summary_label: "Fiscal Year"
+        agg: count
+        tolerance: 0
+    # 这 7 个字段里任意一个不一致，这一整行就在明细表里标红——**故意不包括
+    # "Date of Acceptance"**。原因见上面那段关于 checkdate 日期格式的提醒：
+    # SAP 侧和 MSS 侧这个字段的日/月顺序经常对不上，不是真的数据有问题，
+    # 而是取数格式本身就不统一；如果把它也列进来做逐行比对，会把一大批
+    # 实际是同一天、只是日/月顺序写法不同的记录误判成"不一致"，整张明细表
+    # 会被标红标得到处都是，反而看不出真正有问题的记录在哪。所以这个字段
+    # 目前仍然走"条数核对"（SAP Summary 表那边的 agg: count），不参与
+    # 逐行高亮；等以后把日期还原的逻辑也自动化进来了，再考虑把它加回来。
+    highlight_field: ["Asset Transfer ID", "Fixed serial NO.", "FT Project",
+                      "Total Value of Asset Card", "Useful Life",
+                      "Document Number", "Fiscal Year"]
+    diff_flag_col: "R"   # 跟 eo_data 同一套理由，R 还空着
+    aux_source:
+      match_columns: ["billid", "billrowid", "projcode", "checkdate",
+                      "assetvalue", "depreciation", "documentno", "fiscalyear"]
+      column_map:
+        billid: "Asset Transfer ID"
+        billrowid: "Fixed serial NO."
+        projcode: "FT Project"
+        checkdate: "Date of Acceptance"
+        assetvalue: "Total Value of Asset Card"
+        depreciation: "Useful Life"
+        documentno: "Document Number"
+        fiscalyear: "Fiscal Year"
+    summary:
+      sheet: "SAP Summary"
+      scope_col: "C"
+      label_col: "E"
+      aux_col: "F"
+      sap_col: "G"
+      result_col: "H"
+      consistent_text: "YES"
+      inconsistent_text: "NO"
+      autofill_on_consistent: {}
+
+  # ----------------------------------------------------------------------
+  # 下面几类是 SAP Summary / PS 模板里已经列出、但稽核规则还没跟你确认过
+  # 的场景（SAQ Contract / Accounting Documents / Bank Data / Customer
+  # Master Data / Profit Center / Cost Center / Exchange Rate / Revenue
+  # Doc.）。目前还没有现成的占位示例——等哪天这些场景的取数口径、匹配
+  # 字段定下来了，照着上面"资本主项目"/"成本主项目"那几段的样子抄一段、
+  # 改掉名字和字段就行，不需要改 core/ 代码（具体怎么抄见 README 第三节
+  # 「如何新增稽核项」）。
+  # ----------------------------------------------------------------------
